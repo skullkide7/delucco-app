@@ -1,0 +1,235 @@
+rules_version = '2';
+
+// RLS por RUT: cada empresa lee solo su propio documento. La única escritura
+// que se permite desde el cliente es el campo debeCambiarClave, para el flujo
+// de cambio de clave obligatorio en el primer ingreso. Todo lo demás (fichas,
+// contabilidad) lo escribe exclusivamente el importador con el Admin SDK,
+// que no pasa por estas reglas.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function rutDe(uid) {
+      return get(/databases/$(database)/documents/usuarios/$(uid)).data.rut;
+    }
+
+    match /usuarios/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    match /empresas/{rut} {
+      // El claim `admin` (panel de administración) puede leer y listar TODAS
+      // las empresas — es lo que llena la tabla del panel. Nunca puede
+      // escribir desde el cliente: crear/pausar/reactivar/resetear/eliminar
+      // siempre pasan por accionesAdmin/{id} y las hace el Admin SDK.
+      // El claim se revisa primero a propósito: una cuenta admin no tiene
+      // usuarios/{uid} (no está ligada a ningún rut), así que rutDe() le
+      // fallaría — el orden en el || evita evaluarlo para esas cuentas.
+      allow read: if request.auth != null
+        && (request.auth.token.admin == true || rutDe(request.auth.uid) == rut);
+      allow update: if request.auth != null && rutDe(request.auth.uid) == rut
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['debeCambiarClave']);
+      allow create, delete: if false;
+    }
+
+    // Panel de administración (crear/eliminar/resetear clave/pausar/reactivar
+    // el acceso de una empresa). Solo cuentas con el custom claim `admin`
+    // pueden escribir acá, y solo describiendo la acción — el resultado
+    // (estado/mensaje/claveNueva) lo escribe únicamente gestionarAccionAdmin
+    // (Admin SDK, no pasa por estas reglas). `eliminar` exige además el
+    // claim `superadmin`, para que borrar una cuenta por completo quede
+    // reservado a una sola persona y no a cualquier contador con acceso al
+    // panel. `creadoPorUid` debe ser el propio uid de quien escribe — así
+    // gestionarAccionAdmin puede volver a verificar el claim server-side
+    // antes de actuar, sin confiar en que esta regla sea la única barrera.
+    match /accionesAdmin/{id} {
+      allow create: if request.auth != null && request.auth.token.admin == true
+        && request.resource.data.creadoPorUid == request.auth.uid
+        && request.resource.data.tipo in ["crear", "resetear", "pausar", "reactivar", "eliminar", "reprocesar", "marcarPagada", "marcarPendiente",
+          "cambiarFechaCobro", "crearContador", "resetearContador", "eliminarContador"]
+        && (!(request.resource.data.tipo in ["eliminar", "marcarPagada", "marcarPendiente", "cambiarFechaCobro",
+          "crearContador", "resetearContador", "eliminarContador"]) || request.auth.token.superadmin == true)
+        && !("estado" in request.resource.data) && !("mensaje" in request.resource.data)
+        && !("claveNueva" in request.resource.data);
+      allow read: if request.auth != null && resource.data.creadoPorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // "Crear nuevos clientes": herramienta de venta, solo para la cuenta demo
+    // (RUT_DEMO_VENTAS en functions/index.js) — un vendedor la usa para
+    // cerrar una venta real con un prospecto sin necesitar cuenta de admin.
+    // Mismo patrón defensivo que accionesAdmin: creadoPorUid debe ser el
+    // propio uid de quien escribe, para que procesarVentaVendedor pueda
+    // volver a verificar el rut server-side sin confiar solo en esta regla.
+    match /ventasVendedor/{id} {
+      allow create: if request.auth != null
+        && rutDe(request.auth.uid) == "76500001-9"
+        && request.resource.data.creadoPorUid == request.auth.uid
+        && !("estado" in request.resource.data) && !("mensaje" in request.resource.data)
+        && !("checkoutUrl" in request.resource.data);
+      allow read: if request.auth != null && resource.data.creadoPorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Comprobante de pago por transferencia: el cliente sube el archivo a
+    // Storage (comprobantes/{rut}/, ver storage.rules) y crea acá su solicitud
+    // con la ruta. No cambia ningún estado de pago — solo avisa a los dueños
+    // (notificarComprobanteTransferencia), que marcan "pagada" a mano.
+    match /comprobantesTransferencia/{id} {
+      allow create: if request.auth != null
+        && request.resource.data.rut == rutDe(request.auth.uid)
+        && request.resource.data.ciclo in ["mensual", "anual"]
+        && request.resource.data.comprobantePath is string
+        && request.resource.data.comprobantePath.matches('comprobantes/' + request.resource.data.rut + '/.*')
+        && !("estado" in request.resource.data);
+      allow read: if request.auth != null && resource.data.rut == rutDe(request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    // Cuentas de administración (contadores): espejo en Firestore de lo que
+    // hay en Auth, solo para que el panel las pueda listar sin enumerar todos
+    // los usuarios. Nunca se escribe desde el cliente — solo
+    // gestionarAccionAdmin (Admin SDK). Solo el superadmin puede leerlas: ni
+    // siquiera un contador ve esta lista, y mucho menos una empresa cliente.
+    match /cuentasAdmin/{uid} {
+      allow read: if request.auth != null && request.auth.token.superadmin == true;
+      allow write: if false;
+    }
+
+    match /meta/{doc} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+
+    // Formulario de contacto: el cliente solo puede crear su propio mensaje
+    // (rut debe coincidir con su empresa, nunca la de otro) y leerlo después
+    // para ver en tiempo real si se envió. Una Cloud Function (Admin SDK, no
+    // pasa por estas reglas) es la única que puede marcarlo como enviado o
+    // con error — el cliente no puede tocarlo una vez creado.
+    match /contactos/{id} {
+      allow create: if request.auth != null
+        && request.resource.data.rut == rutDe(request.auth.uid)
+        && request.resource.data.mensaje is string && request.resource.data.mensaje.size() > 0
+        && !("estado" in request.resource.data);
+      allow read: if request.auth != null && resource.data.rut == rutDe(request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    // Formulario de contacto del sitio público (delucco.cl, sitio de
+    // ventas) — a diferencia de "contactos", acá NO hay sesión: cualquier
+    // visitante puede escribir. Por eso "get" (leer el documento propio,
+    // recién creado, para ver si ya se envió) está permitido, pero "list"
+    // (poder listar/consultar todos los mensajes de otros) está bloqueado
+    // — si no, cualquiera podría leer las consultas de todos los visitantes.
+    match /contactosWeb/{id} {
+      allow create: if request.resource.data.nombre is string && request.resource.data.nombre.size() > 0
+        && request.resource.data.correo is string && request.resource.data.correo.size() > 0
+        && request.resource.data.mensaje is string && request.resource.data.mensaje.size() > 0
+        && !("estado" in request.resource.data);
+      allow get: if true;
+      allow list, update, delete: if false;
+    }
+
+    // Alta/baja de trabajador: mismo esquema que contactos. Los certificados
+    // adjuntos se suben antes a Storage (storage.rules) y acá solo viaja la
+    // ruta, no el archivo.
+    match /gestionesTrabajador/{id} {
+      allow create: if request.auth != null
+        && request.resource.data.rut == rutDe(request.auth.uid)
+        && request.resource.data.tipo in ["alta", "baja"]
+        && !("estado" in request.resource.data) && !("estadoPago" in request.resource.data)
+        && !("checkoutUrl" in request.resource.data);
+      allow read: if request.auth != null && resource.data.rut == rutDe(request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    // Pago de la suscripción (Flow). El cliente solo pide "quiero pagar
+    // {ciclo}" — el monto lo calcula la Cloud Function server-side a partir
+    // de empresas/{rut}, nunca se confía en un monto que mande el navegador.
+    // Esa misma función escribe la URL de pago de vuelta acá; el webhook de
+    // Flow (Admin SDK, no pasa por estas reglas) es el único que marca
+    // "pagado" y actualiza empresas/{rut}.
+    match /pagosSuscripcion/{id} {
+      allow create: if request.auth != null
+        && request.resource.data.rut == rutDe(request.auth.uid)
+        && request.resource.data.ciclo in ["mensual", "anual"]
+        && !("estado" in request.resource.data) && !("checkoutUrl" in request.resource.data);
+      allow read: if request.auth != null && resource.data.rut == rutDe(request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    // Cobro automático (Etapa 2 de Flow). "activar" manda a registrar la
+    // tarjeta, en cualquier ciclo — el 10% de descuento depende solo del
+    // ciclo (anual), nunca del método de pago. "cancelar" no necesita
+    // ciclo, solo apaga el cargo automático. El monto de cada cargo lo
+    // calcula siempre la Cloud Function server-side, nunca se escribe acá.
+    match /suscripcionesAutomaticas/{id} {
+      allow create: if request.auth != null
+        && request.resource.data.rut == rutDe(request.auth.uid)
+        && ((request.resource.data.accion == "cancelar")
+          || (request.resource.data.accion == "activar" && request.resource.data.ciclo in ["mensual", "anual"]))
+        && !("estado" in request.resource.data) && !("checkoutUrl" in request.resource.data);
+      allow read: if request.auth != null && resource.data.rut == rutDe(request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    // Historial de cargos del cobro automático — lo escribe solo el backend
+    // (cobrarSuscripcionesAutomaticas / el webhook de Flow), nunca el cliente.
+    // Colección separada de pagosSuscripcion a propósito: escribir acá no debe
+    // disparar crearPagoFlow, que reacciona a cualquier documento nuevo en esa
+    // otra colección.
+    match /cargosAutomaticos/{id} {
+      allow read: if request.auth != null && resource.data.rut == rutDe(request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Deluquito (chat con IA). Colección plana — un documento por mensaje,
+    // {rut, uid, rol, texto, creadoEn} — no subcolecciones. Un "hilo" es
+    // todo lo que comparte el mismo (rut, uid): así un contador que pregunta
+    // por una empresa tiene su propia conversación, separada de la del
+    // cliente de esa misma empresa. El cliente solo puede crear/leer para su
+    // propia empresa (comparando contra el custom claim `rut` del token, NO
+    // rutDe(uid) — ese helper hace un get() cruzado a usuarios/{uid}, y
+    // funciona bien para una lectura puntual de un documento (empresas/{rut}
+    // más arriba) pero es justo la misma combinación que storage.rules ya
+    // documentaba como poco confiable en este proyecto; acá se manifestó
+    // real: el onSnapshot (list/watch) de un cliente real fallaba con
+    // permission-denied desde el primer segundo, así que ni siquiera podía
+    // preguntarle algo a Deluquito. Con el claim ya no hace ningún get()).
+    // El admin puede crear/leer para cualquier rut, pero solo SU PROPIO
+    // hilo (uid == auth.uid) — nunca lee la conversación de otro admin ni
+    // la de un cliente. `rol: "usuario"` es obligatorio en la creación —
+    // nadie puede escribir `rol: "deluquito"` desde el cliente, eso lo hace
+    // únicamente responderDeluquito (Admin SDK). Límite de tamaño en el
+    // texto: defensa básica contra abuso, el límite real (cuántas preguntas
+    // por día) lo aplica la función.
+    match /conversacionesDeluquito/{id} {
+      allow create: if request.auth != null
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.rol == "usuario"
+        && request.resource.data.texto is string
+        && request.resource.data.texto.size() > 0 && request.resource.data.texto.size() < 2000
+        && (
+          request.auth.token.admin == true
+          || request.resource.data.rut == request.auth.token.rut
+        );
+      allow read: if request.auth != null && resource.data.uid == request.auth.uid
+        && (
+          request.auth.token.admin == true
+          || resource.data.rut == request.auth.token.rut
+        );
+      allow update, delete: if false;
+    }
+
+    // Conector MCP para Claude (functions/mcp/, docs/diseno-mcp.md): clientes
+    // OAuth, códigos, tokens (solo su hash), uso diario y auditoría. Los
+    // escribe y lee únicamente mcpDelucco con el Admin SDK — ni siquiera un
+    // admin los ve desde el navegador. Explícito aunque el default ya niega,
+    // para que nadie abra estas colecciones "porque no tenían regla".
+    match /mcpClientes/{id} { allow read, write: if false; }
+    match /mcpCodigos/{id} { allow read, write: if false; }
+    match /mcpTokens/{id} { allow read, write: if false; }
+    match /mcpUso/{id} { allow read, write: if false; }
+    match /mcpAccesos/{id} { allow read, write: if false; }
+  }
+}

@@ -1,0 +1,4 @@
+/* El portal trae sus propios estilos dentro del componente (funcion Estilos).
+   Aqui solo va el reset minimo del documento. */
+html, body, #root { height: 100%; margin: 0; }
+body { background: #F4F5FA; }

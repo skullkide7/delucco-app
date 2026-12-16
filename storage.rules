@@ -1,0 +1,26 @@
+rules_version = '2';
+
+// Certificados de AFP/Isapre del formulario de alta de trabajador. Cada
+// empresa solo puede subir a su propia carpeta — el rut viaja como custom
+// claim del token de Auth (seteado en aprovisionarUsuario, ver
+// scripts/lib/importador-core.mjs), no se lee desde Firestore acá. Nadie
+// lee estos archivos desde el cliente — la Cloud Function que arma el
+// correo los lee con el Admin SDK, que no pasa por estas reglas.
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Comprobantes de pago por transferencia: misma regla que los certificados.
+    match /comprobantes/{rut}/{allPaths=**} {
+      allow write: if request.auth != null && request.auth.token.rut == rut
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('application/pdf|image/jpeg|image/png');
+      allow read, delete: if false;
+    }
+
+    match /certificados/{rut}/{allPaths=**} {
+      allow write: if request.auth != null && request.auth.token.rut == rut
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('application/pdf|image/jpeg|image/png');
+      allow read, delete: if false;
+    }
+  }
+}

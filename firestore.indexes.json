@@ -1,0 +1,31 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "empresas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "autocobro", "order": "ASCENDING" },
+        { "fieldPath": "proximoCobro", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "conversacionesDeluquito",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "rut", "order": "ASCENDING" },
+        { "fieldPath": "rol", "order": "ASCENDING" },
+        { "fieldPath": "creadoEn", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "conversacionesDeluquito",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "rut", "order": "ASCENDING" },
+        { "fieldPath": "uid", "order": "ASCENDING" },
+        { "fieldPath": "creadoEn", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

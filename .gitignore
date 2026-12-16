@@ -1,0 +1,20 @@
+node_modules
+dist
+dist-ssr
+.env
+.env.local
+.DS_Store
+*.log
+.vercel
+
+# Datos reales de clientes: NUNCA versionar
+datos/*.xlsx
+!datos/EJEMPLO.md
+
+# Credencial del Admin SDK de Firebase: NUNCA versionar
+firebase-service-account*.json
+.firebase/
+
+# Copia generada por functions/package.json (npm run sync-core) — la fuente
+# real es scripts/lib/importador-core.mjs, no se versiona por duplicado.
+functions/lib/importador-core.mjs
